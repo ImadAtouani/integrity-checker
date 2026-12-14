@@ -87,7 +87,9 @@ class ScanTest(TreeTestCase):
         result = bl.scan(self.root)
         self.assertEqual(result.files["lien"].kind, "symlink")
         self.assertEqual(result.files["lien"].sha256, "")
-        self.assertEqual(Path(result.files["lien"].target), secret)
+        # Cible enregistrée telle que le système la donne (sous Windows, avec le préfixe \\?\)
+        self.assertEqual(result.files["lien"].target, os.readlink(self.root / "lien"))
+        self.assertTrue(os.path.samefile(result.files["lien"].target, secret))
         self.assertEqual(result.files["boucle"].kind, "symlink")  # pas de parcours sans fin
         self.assertFalse(any(path.startswith("boucle/") for path in result.files))
 
