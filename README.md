@@ -21,9 +21,38 @@ Ou sans installation : `python -m integrity ...`
 ## Utilisation
 
 ```bash
-# Empreinte de référence du dossier
+# 1. Empreinte de référence, quand le dossier est sain
 integrity init /var/www/site -o baseline.json
+
+# 2. Plus tard : qu'est-ce qui a changé ?
+integrity check -b baseline.json
 ```
+
+Exemple après quelques changements (configuration SSH modifiée, fichier ajouté, image déplacée, permissions changées) :
+
+```
+Dossier    : /var/www/site
+Référence  : baseline.json (créée le 2026-12-14T12:20:55+00:00)
+4 fichier(s) vérifié(s) en 0.00 s
+
+~ modifié               sshd_config  (19 → 20 octets)
++ ajouté                backdoor.php  (1 octet)
+> déplacé               logo.png  (→ img/logo.png)
+* permissions changées  index.html  (644 → 444)
+
+4 changement(s) : 1 modifié, 1 ajouté, 1 déplacé, 1 permissions changées
+```
+
+`check` renvoie le code **0** si rien n'a changé, **1** si des changements sont détectés et **2** en cas d'erreur : il s'utilise tel quel dans un script ou une tâche planifiée. Sans dossier en argument, il vérifie celui enregistré dans la référence.
+
+| Symbole | Changement |
+|---|---|
+| `~` | contenu modifié (ou fichier remplacé par un lien) |
+| `-` | fichier supprimé |
+| `+` | fichier ajouté |
+| `>` | fichier déplacé : son contenu exact réapparaît sous un autre nom |
+| `*` | permissions changées (un `chmod 777` sur un script, par exemple) |
+| `!` | fichier devenu illisible : ce n'est pas une suppression, on le signale à part |
 
 Pour chaque fichier, la référence (JSON) contient :
 
@@ -43,6 +72,8 @@ Pour chaque fichier, la référence (JSON) contient :
 - **Les fichiers spéciaux sont ignorés** (tubes nommés, sockets, périphériques) : lire un tube nommé bloquerait le programme.
 - **Les fichiers illisibles sont signalés**, pas ignorés en silence.
 - **Écriture atomique** de la référence (fichier temporaire puis `os.replace`) : une coupure ne laisse jamais une référence à moitié écrite. Si la référence est rangée dans le dossier surveillé, elle est exclue du calcul.
+- **Le contenu compte, pas la date.** Un attaquant peut remettre l'ancienne date sur un fichier modifié (*timestomping*) : l'empreinte le trahit quand même. À l'inverse, un fichier seulement « touché » (date changée, contenu identique) n'est pas signalé.
+- **Déplacements** : un fichier supprimé dont le contenu exact réapparaît ailleurs est signalé comme déplacé. Les fichiers vides sont exclus de ce rapprochement, car ils ont tous la même empreinte.
 - Les noms de fichiers sont affichés sans leurs caractères de contrôle : un fichier nommé avec des séquences d'échappement ne peut pas maquiller le terminal.
 
 ## Tests
@@ -54,7 +85,7 @@ python -m unittest discover -s tests -v
 ## Feuille de route
 
 - [x] Empreinte de référence d'un dossier (SHA-256, taille, date, permissions)
-- [ ] Comparaison : fichiers ajoutés, modifiés, supprimés, permissions changées
+- [x] Comparaison : fichiers ajoutés, modifiés, supprimés, permissions changées
 - [ ] Référence signée (HMAC) : une référence falsifiée est détectée
 - [ ] Surveillance continue avec alertes et exclusions
 - [ ] Application Windows
