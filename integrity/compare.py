@@ -56,6 +56,18 @@ def _content_change(old: FileEntry, new: FileEntry) -> str | None:
     return f"{octets(old.size)} → {octets(new.size)}"
 
 
+def _unreadable(path: str, errors: dict[str, str]) -> str | None:
+    """Raison pour laquelle `path` n'a pas pu être lu : erreur sur lui ou sur un dossier parent."""
+    if path in errors:
+        return errors[path]
+    parts = path.split("/")
+    for i in range(len(parts) - 1, 0, -1):
+        parent = "/".join(parts[:i])
+        if parent in errors:
+            return f"dossier {parent} illisible : {errors[parent]}"
+    return None
+
+
 def compare(reference: Baseline, current: Baseline) -> list[Change]:
     """Liste des différences, triée par gravité puis par chemin."""
     changes: list[Change] = []
@@ -66,14 +78,24 @@ def compare(reference: Baseline, current: Baseline) -> list[Change]:
         detail = _content_change(old, new)
         if detail:
             changes.append(Change(MODIFIED, path, detail, old, new))
-        if old.mode != new.mode:
+        # Permissions comparées entre fichiers seulement : sous Linux, un lien a toujours 777
+        if old.kind == new.kind == "file" and old.mode != new.mode:
             changes.append(Change(PERMISSIONS, path, f"{old.mode} → {new.mode}", old, new))
 
     gone = sorted(old_files.keys() - new_files.keys())
-    unreadable = [path for path in gone if path in current.errors]
-    for path in unreadable:
-        changes.append(Change(UNREADABLE, path, current.errors[path], old_files[path], None))
-    deleted = [path for path in gone if path not in current.errors]
+    deleted = []
+    for path in gone:
+        reason = _unreadable(path, current.errors)
+        if reason is None:
+            deleted.append(path)
+        else:  # fichier, ou dossier parent, devenu illisible : ce n'est pas une suppression
+            changes.append(Change(UNREADABLE, path, reason, old_files[path], None))
+    # Erreur nouvelle sur un chemin inconnu de la référence : fichier ou dossier ajouté mais illisible.
+    # Il doit être signalé, sinon un « chmod 000 » suffirait à cacher un ajout.
+    for path, reason in sorted(current.errors.items()):
+        if path not in old_files and path not in reference.errors \
+                and not any(p.startswith(path + "/") for p in gone):
+            changes.append(Change(UNREADABLE, path, f"nouveau : {reason}"))
     added = sorted(new_files.keys() - old_files.keys())
 
     # Déplacement : un fichier disparu dont le contenu exact réapparaît ailleurs.

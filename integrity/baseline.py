@@ -25,8 +25,15 @@ FORMAT = "integrity-baseline"
 FORMAT_VERSION = 1
 ALGORITHM = "sha256"
 CHUNK_SIZE = 1024 * 1024  # lecture par blocs : un fichier de plusieurs Go ne remplit pas la mémoire
-# O_NOFOLLOW (Linux, macOS) : refuse d'ouvrir un lien qui aurait remplacé le fichier pendant le parcours
-OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+# Linux, macOS : O_NOFOLLOW refuse d'ouvrir un lien glissé à la place du fichier pendant le parcours,
+# O_NONBLOCK évite de rester bloqué si c'est un tube nommé (sans effet sur un fichier ordinaire).
+OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+              | getattr(os, "O_NONBLOCK", 0))
+DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+# Parcours par descripteurs de dossier (openat) : un dossier remplacé par un lien pendant le parcours
+# ne peut pas faire sortir de l'arborescence surveillée. Sous Windows, parcours par chemins.
+USE_DIR_FD = (os.open in os.supports_dir_fd and os.scandir in os.supports_fd
+              and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"))
 
 
 class BaselineError(Exception):
@@ -93,13 +100,14 @@ def _entry_dict(entry: FileEntry) -> dict:
     return data
 
 
-def hash_file(path: str | Path) -> tuple[str, os.stat_result]:
+def hash_file(path: str | Path, dir_fd: int | None = None) -> tuple[str, os.stat_result]:
     """SHA-256 du contenu, et métadonnées lues sur le fichier ouvert.
 
     Taille, date et permissions viennent de fstat sur le même descripteur que le contenu :
     elles décrivent bien le fichier haché, même s'il est remplacé entre-temps.
+    `dir_fd` : descripteur du dossier qui contient `path` (nom relatif).
     """
-    fd = os.open(path, OPEN_FLAGS)
+    fd = os.open(path, OPEN_FLAGS, dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(f.fileno())
         if not stat.S_ISREG(info.st_mode):
@@ -110,10 +118,17 @@ def hash_file(path: str | Path) -> tuple[str, os.stat_result]:
     return digest.hexdigest(), info
 
 
-def _is_junction(entry: os.DirEntry) -> bool:
-    """Jonction Windows (lien de dossier) : traitée comme un lien, jamais parcourue."""
-    is_junction = getattr(entry, "is_junction", None)  # Python 3.12 et plus
-    return bool(is_junction and is_junction())
+def _is_link(entry: os.DirEntry) -> bool:
+    """Lien symbolique, ou dossier « point d'analyse » sous Windows (jonction, montage...).
+
+    DirEntry.is_junction n'existe qu'à partir de Python 3.12 : on lit directement l'attribut
+    FILE_ATTRIBUTE_REPARSE_POINT, pour que les jonctions ne soient jamais parcourues.
+    """
+    if entry.is_symlink():
+        return True
+    attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)) and \
+        entry.is_dir(follow_symlinks=False)
 
 
 def _mode(info: os.stat_result) -> str:
@@ -134,27 +149,42 @@ def scan(root: str | Path, skip: set[Path] | None = None,
     skip = {p.resolve() for p in skip or ()}
     baseline = Baseline(root=str(root), created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
-    def walk(directory: Path, prefix: str) -> None:
+    visited: set[tuple[int, int]] = set()  # dossiers déjà parcourus : jamais de boucle
+
+    def walk(directory: Path, prefix: str, dir_fd: int | None) -> None:
+        """`dir_fd` : descripteur ouvert de `directory` (Linux, macOS), ou None (Windows)."""
         try:
-            entries = sorted(os.scandir(directory), key=lambda e: e.name)
+            info = os.fstat(dir_fd) if dir_fd is not None else os.stat(directory)
+            if info.st_ino and (info.st_dev, info.st_ino) in visited:
+                return
+            visited.add((info.st_dev, info.st_ino))
+            entries = sorted(os.scandir(dir_fd if dir_fd is not None else directory), key=lambda e: e.name)
         except OSError as exc:
             baseline.errors[prefix.rstrip("/") or "."] = exc.strerror or str(exc)
             return
         for entry in entries:
             rel = prefix + entry.name
-            path = Path(entry.path)
+            path = directory / entry.name
+            name = entry.name if dir_fd is not None else path  # nom relatif au descripteur, ou chemin
             try:
-                if entry.is_symlink() or _is_junction(entry):
+                if _is_link(entry):
                     info = entry.stat(follow_symlinks=False)
                     baseline.files[rel] = FileEntry(rel, "symlink", info.st_size, info.st_mtime_ns,
-                                                    _mode(info), target=os.readlink(path))
+                                                    _mode(info), target=os.readlink(name, dir_fd=dir_fd))
                 elif entry.is_dir(follow_symlinks=False):
-                    walk(path, rel + "/")
+                    if dir_fd is None:
+                        walk(path, rel + "/", None)
+                    else:
+                        sub = os.open(entry.name, DIR_FLAGS, dir_fd=dir_fd)  # refuse un lien
+                        try:
+                            walk(path, rel + "/", sub)
+                        finally:
+                            os.close(sub)
                     continue
                 elif entry.is_file(follow_symlinks=False):
                     if path in skip:
                         continue
-                    digest, info = hash_file(path)
+                    digest, info = hash_file(name, dir_fd=dir_fd)
                     baseline.files[rel] = FileEntry(rel, "file", info.st_size, info.st_mtime_ns,
                                                     _mode(info), sha256=digest)
                 else:
@@ -164,7 +194,14 @@ def scan(root: str | Path, skip: set[Path] | None = None,
             if on_file:
                 on_file(rel)
 
-    walk(root, "")
+    if USE_DIR_FD:
+        root_fd = os.open(root, DIR_FLAGS)
+        try:
+            walk(root, "", root_fd)
+        finally:
+            os.close(root_fd)
+    else:
+        walk(root, "", None)
     return baseline
 
 

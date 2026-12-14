@@ -100,6 +100,31 @@ class CompareTest(unittest.TestCase):
         self.addCleanup(os.chmod, path, 0o644)
         self.assertEqual([c[:2] for c in self.changes()], [("unreadable", "index.php")])
 
+    @unittest.skipIf(sys.platform == "win32", "chmod 000 sans effet sous Windows")
+    def test_new_unreadable_file_or_folder_is_reported(self):
+        # Un ajout rendu illisible ne doit pas passer inaperçu
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root peut tout lire")
+        hidden = self.root / "cache.php"
+        hidden.write_bytes(b"x")
+        os.chmod(hidden, 0)
+        self.addCleanup(os.chmod, hidden, 0o644)
+        os.chmod(self.root / "admin", 0)
+        self.addCleanup(os.chmod, self.root / "admin", 0o755)
+        changes = self.changes()
+        self.assertIn(("unreadable", "cache.php"), [c[:2] for c in changes])
+        self.assertIn(("unreadable", "admin/login.php"), [c[:2] for c in changes])
+        self.assertNotIn("deleted", [c[0] for c in changes])
+        self.assertNotIn(("unreadable", "admin"), [c[:2] for c in changes])  # déjà couvert par login.php
+
+    def test_unreadable_detection_without_chmod(self):
+        current = bl.scan(self.root)
+        current.errors["nouveau.php"] = "Permission denied"
+        del current.files["admin/login.php"]
+        current.errors["admin"] = "Permission denied"
+        changes = [(c.kind, c.path) for c in compare(self.reference, current)]
+        self.assertEqual(changes, [("unreadable", "admin/login.php"), ("unreadable", "nouveau.php")])
+
 
 class CheckCommandTest(unittest.TestCase):
     def setUp(self):

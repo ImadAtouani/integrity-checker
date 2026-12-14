@@ -3,10 +3,12 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from integrity import baseline as bl
 from integrity.__main__ import main
@@ -100,6 +102,47 @@ class ScanTest(TreeTestCase):
         result = bl.scan(self.root)
         self.assertIn("prive.key", result.errors)
         self.assertNotIn("prive.key", result.files)
+
+    @unittest.skipUnless(sys.platform == "win32", "jonctions propres à Windows")
+    def test_windows_junction_is_not_followed(self):
+        outside = self.root.parent / "dehors"
+        outside.mkdir()
+        (outside / "secret.txt").write_bytes(b"hors du dossier")
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(self.root / "jonction"), str(outside)],
+                       check=True, capture_output=True)
+        result = bl.scan(self.root)
+        self.assertEqual(result.files["jonction"].kind, "symlink")
+        self.assertNotIn("jonction/secret.txt", result.files)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "pas de tube nommé sur ce système")
+    def test_pipe_swapped_in_does_not_block(self):
+        # Un fichier remplacé par un tube nommé entre le listage et la lecture : erreur immédiate
+        os.mkfifo(self.root / "tube")
+        with self.assertRaises(OSError):
+            bl.hash_file(self.root / "tube")
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "O_NOFOLLOW absent")
+    def test_symlink_swapped_in_is_not_opened(self):
+        os.symlink(self.root / "index.html", self.root / "lien")
+        with self.assertRaises(OSError):
+            bl.hash_file(self.root / "lien")
+
+    @unittest.skipUnless(bl.USE_DIR_FD, "parcours par descripteurs : Linux et macOS")
+    def test_walk_uses_directory_descriptors(self):
+        # Le parcours ne repasse jamais par le chemin complet : si un dossier est remplacé par un lien
+        # après son ouverture, la suite du parcours reste dans le dossier d'origine.
+        opened = []
+        real_open = os.open
+
+        def spy(path, flags, *args, **kwargs):
+            opened.append((str(path), kwargs.get("dir_fd")))
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch("integrity.baseline.os.open", spy):
+            bl.scan(self.root)
+        relative = [path for path, dir_fd in opened[1:]]
+        self.assertEqual(sorted(relative), ["app.ini", "config", "index.html", "vide.txt"])
+        self.assertTrue(all(dir_fd is not None for _, dir_fd in opened[1:]))
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "pas de tube nommé sur ce système")
     def test_named_pipe_is_never_read(self):
