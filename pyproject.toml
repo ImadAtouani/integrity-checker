@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "integrity-checker"
+version = "0.1.0"
+description = "Vérificateur d'intégrité de fichiers : empreintes SHA-256 d'un dossier, puis détection des changements"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+integrity = "integrity.__main__:main"
+
+[tool.setuptools]
+packages = ["integrity"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Les références créées pendant les essais restent en local
+baseline*.json
+*.baseline.json
