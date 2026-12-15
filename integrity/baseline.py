@@ -60,6 +60,7 @@ class Baseline:
     files: dict[str, FileEntry] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)  # fichiers illisibles : chemin -> raison
     exclude: list[str] = field(default_factory=list)  # motifs exclus, signés avec la référence
+    signature: str = ""  # valeur HMAC, remplie par save et load (pas une donnée signée)
 
     @property
     def total_size(self) -> int:
@@ -249,7 +250,9 @@ def save(baseline: Baseline, path: str | Path, key: bytes) -> None:
     """Signe la référence avec `key`, puis l'écrit de façon atomique :
     en cas de coupure, l'ancienne référence reste intacte."""
     path = Path(path)
-    text = json.dumps(sign(baseline.to_dict(), key), indent=2, ensure_ascii=False) + "\n"
+    signed = sign(baseline.to_dict(), key)
+    baseline.signature = signed["signature"]["value"]
+    text = json.dumps(signed, indent=2, ensure_ascii=False) + "\n"
     fd, tmp = tempfile.mkstemp(prefix=".integrity-", suffix=".tmp", dir=path.parent or ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -276,4 +279,6 @@ def load(path: str | Path, key: bytes) -> Baseline:
         verify(data, key)
     except SignatureError as exc:
         raise BaselineError(str(exc)) from exc
-    return Baseline.from_dict(data)
+    baseline = Baseline.from_dict(data)
+    baseline.signature = data["signature"]["value"]
+    return baseline

@@ -2,7 +2,6 @@ import contextlib
 import io
 import shutil
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -44,14 +43,13 @@ class ReferenceTrustTest(unittest.TestCase):
         ref, old = self.dir / "ref.json", self.dir / "ancienne.json"
         self.run_cli("init", str(self.site), "-o", str(ref))
         shutil.copy(ref, old)                               # l'attaquant garde la référence de la v1
-        time.sleep(1.1)                                     # les dates sont à la seconde
         (self.site / "index.php").write_bytes(b"version 2, faille corrigee")
         self.run_cli("init", str(self.site), "-o", str(ref))  # mise à jour légitime
         (self.site / "index.php").write_bytes(b"version 1")   # l'attaquant remet la v1 vulnérable...
         shutil.copy(old, ref)                                # ... et l'ancienne référence, bien signée
         code, _, err = self.run_cli("check", "-b", str(ref))
         self.assertEqual(code, 2)
-        self.assertIn("plus ancienne", err)
+        self.assertIn("pas la dernière référence", err)
 
     def test_unknown_reference_is_accepted(self):
         # Référence créée ailleurs (autre historique) : acceptée, il n'y a rien à comparer

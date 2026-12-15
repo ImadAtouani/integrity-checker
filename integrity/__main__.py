@@ -52,7 +52,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     start = time.perf_counter()
     baseline = scan(args.folder, skip=own_files(key_path, output), exclude=args.exclude)
     save(baseline, output, key)
-    history.record(key_path, key, baseline.root, baseline.created_at)
+    history.record(key_path, key, baseline.root, baseline.signature)
     print(f"Référence signée créée : {safe(str(output))}")
     print(f"  {len(baseline.files)} fichier(s), {human_size(baseline.total_size)}, "
           f"en {time.perf_counter() - start:.2f} s")
@@ -67,14 +67,14 @@ def open_reference(args: argparse.Namespace) -> tuple[Baseline, Path]:
     """Charge la référence et vérifie qu'on peut lui faire confiance pour ce dossier.
 
     1. signature HMAC valide (sinon : référence retouchée, ou signée avec une autre clé) ;
-    2. pas plus ancienne que la dernière créée pour ce dossier (pas de retour en arrière) ;
+    2. la dernière créée pour ce dossier, à la signature près (pas de retour en arrière) ;
     3. créée pour ce dossier : une référence valide d'un autre dossier ne doit pas servir ici,
        sauf demande explicite (--other-folder, pour vérifier une copie ou une sauvegarde).
     """
     key_path = Path(args.key)
     key = load_key(key_path)
     reference = load(args.baseline, key)
-    history.check(key_path, key, reference.root, reference.created_at)
+    history.check(key_path, key, reference.root, reference.signature)
     folder = Path(args.folder or reference.root).resolve()
     if os.path.normcase(folder) != os.path.normcase(reference.root) and not args.other_folder:
         raise BaselineError(f"cette référence a été créée pour {reference.root}, pas pour {folder} "
