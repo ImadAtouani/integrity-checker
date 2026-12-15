@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import threading
 import time
 from pathlib import Path
 
-from . import __version__
-from .baseline import BaselineError, load, save, scan
+from . import __version__, history
+from .baseline import Baseline, BaselineError, load, save, scan
 from .compare import LABELS, compare, summary
 from .display import safe
 from .signing import SignatureError, create_key, default_key_path, load_key
@@ -25,6 +26,12 @@ def human_size(size: float) -> str:
             return f"{size:.0f} {unit}" if unit == "o" else f"{size:.1f} {unit}"
         size /= 1024
     return f"{size:.1f} Go"
+
+
+def own_files(key_path: Path, *others: Path) -> set[Path]:
+    """Fichiers de l'outil (clé, historique, référence, journal) : jamais comptés comme changements,
+    même s'ils sont rangés dans le dossier surveillé."""
+    return {key_path, history.history_path(key_path), *others}
 
 
 def is_inside(path: Path, folder: str | Path) -> bool:
@@ -43,8 +50,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         print("Attention : la clé est dans le dossier surveillé. Quelqu'un qui peut modifier ce dossier "
               "pourrait la lire et signer une fausse référence.", file=sys.stderr)
     start = time.perf_counter()
-    baseline = scan(args.folder, skip={output, key_path}, exclude=args.exclude)
+    baseline = scan(args.folder, skip=own_files(key_path, output), exclude=args.exclude)
     save(baseline, output, key)
+    history.record(key_path, key, baseline.root, baseline.created_at)
     print(f"Référence signée créée : {safe(str(output))}")
     print(f"  {len(baseline.files)} fichier(s), {human_size(baseline.total_size)}, "
           f"en {time.perf_counter() - start:.2f} s")
@@ -55,14 +63,32 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def open_reference(args: argparse.Namespace) -> tuple[Baseline, Path]:
+    """Charge la référence et vérifie qu'on peut lui faire confiance pour ce dossier.
+
+    1. signature HMAC valide (sinon : référence retouchée, ou signée avec une autre clé) ;
+    2. pas plus ancienne que la dernière créée pour ce dossier (pas de retour en arrière) ;
+    3. créée pour ce dossier : une référence valide d'un autre dossier ne doit pas servir ici,
+       sauf demande explicite (--other-folder, pour vérifier une copie ou une sauvegarde).
+    """
+    key_path = Path(args.key)
+    key = load_key(key_path)
+    reference = load(args.baseline, key)
+    history.check(key_path, key, reference.root, reference.created_at)
+    folder = Path(args.folder or reference.root).resolve()
+    if os.path.normcase(folder) != os.path.normcase(reference.root) and not args.other_folder:
+        raise BaselineError(f"cette référence a été créée pour {reference.root}, pas pour {folder} "
+                            "(--other-folder pour comparer quand même, par exemple une copie)")
+    return reference, folder
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     reference_path, key_path = Path(args.baseline), Path(args.key)
-    reference = load(reference_path, load_key(key_path))  # signature vérifiée avant tout
-    folder = args.folder or reference.root  # par défaut : le dossier enregistré dans la référence
+    reference, folder = open_reference(args)
     start = time.perf_counter()
-    current = scan(folder, skip={reference_path, key_path}, exclude=reference.exclude)
+    current = scan(folder, skip=own_files(key_path, reference_path), exclude=reference.exclude)
     changes = compare(reference, current)
-    print(f"Dossier    : {safe(str(Path(folder).resolve()))}")
+    print(f"Dossier    : {safe(str(folder))}")
     print(f"Référence  : {safe(str(reference_path))} "
           f"(créée le {safe(reference.created_at)}, signature valide)")
     if reference.exclude:
@@ -89,9 +115,12 @@ def print_alert(alert: Alert) -> None:
 def cmd_watch(args: argparse.Namespace) -> int:
     reference_path, key_path = Path(args.baseline), Path(args.key)
     # Vérifiée une seule fois : retoucher le fichier de référence pendant la surveillance est sans effet
-    reference = load(reference_path, load_key(key_path))
-    skip = {reference_path, key_path} | ({Path(args.log)} if args.log else set())
-    watcher = Watcher(reference, args.folder, skip=skip)
+    reference, folder = open_reference(args)
+    if args.log and is_inside(Path(args.log), folder):
+        # Dans le dossier, le journal serait exclu de la surveillance : on pourrait y effacer des alertes
+        raise BaselineError("le journal des alertes doit être rangé hors du dossier surveillé")
+    skip = own_files(key_path, reference_path)
+    watcher = Watcher(reference, folder, skip=skip)
     print(f"Surveillance de {safe(str(watcher.folder.resolve()))} toutes les {args.interval:g} s "
           "(Ctrl+C pour arrêter)", flush=True)
 
@@ -131,6 +160,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="dossier à vérifier (défaut : celui enregistré dans la référence)")
     check.add_argument("-b", "--baseline", default="baseline.json",
                        help="fichier de référence (défaut : baseline.json)")
+    check.add_argument("--other-folder", action="store_true",
+                       help="accepter un dossier différent de celui de la référence (copie, sauvegarde)")
     check.add_argument("-k", "--key", default=str(default_key_path()),
                        help="clé secrète qui a signé la référence (défaut : ~/.integrity/key)")
     check.set_defaults(run=cmd_check)
@@ -139,6 +170,8 @@ def build_parser() -> argparse.ArgumentParser:
                          help="dossier à surveiller (défaut : celui enregistré dans la référence)")
     watcher.add_argument("-b", "--baseline", default="baseline.json",
                          help="fichier de référence (défaut : baseline.json)")
+    watcher.add_argument("--other-folder", action="store_true",
+                       help="accepter un dossier différent de celui de la référence (copie, sauvegarde)")
     watcher.add_argument("-k", "--key", default=str(default_key_path()),
                          help="clé secrète qui a signé la référence (défaut : ~/.integrity/key)")
     watcher.add_argument("-i", "--interval", type=float, default=60.0,
@@ -156,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.run(args)
-    except (OSError, BaselineError, SignatureError) as exc:
+    except (OSError, BaselineError, SignatureError, history.RollbackError) as exc:
         print(f"Erreur : {safe(str(exc))}", file=sys.stderr)
         return 2
 

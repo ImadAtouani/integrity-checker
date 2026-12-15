@@ -138,6 +138,13 @@ def _is_link(entry: os.DirEntry) -> bool:
         entry.is_dir(follow_symlinks=False)
 
 
+def _absolute(path: str | Path) -> Path:
+    """Chemin absolu sans suivre le dernier élément : si un fichier de l'outil (journal, référence)
+    est remplacé par un lien, c'est le lien qui est ignoré, jamais le fichier vers lequel il pointe."""
+    path = Path(path)
+    return path.parent.resolve() / path.name
+
+
 def is_excluded(path: str, patterns: list[str] | tuple[str, ...]) -> bool:
     """Motifs à la manière de .gitignore, sensibles à la casse sur tous les systèmes :
 
@@ -176,7 +183,7 @@ def scan(root: str | Path, skip: set[Path] | None = None,
     if not root.is_dir():
         raise NotADirectoryError(f"dossier introuvable : {root}")
     root = root.resolve()
-    skip = {p.resolve() for p in skip or ()}
+    skip = {_absolute(p) for p in skip or ()}
     baseline = Baseline(root=str(root), created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                         exclude=list(exclude))
 

@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import threading
 import time
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from integrity import baseline as bl
 from integrity.__main__ import main
-from integrity.watch import Watcher, append_log, watch
+from integrity.watch import Alert, Watcher, append_log, watch
 
 
 class ExcludeTest(unittest.TestCase):
@@ -107,7 +108,7 @@ class WatchCliTest(unittest.TestCase):
             root.mkdir()
             (root / "sshd_config").write_bytes(b"PermitRootLogin no\n")
             (root / "debug.log").write_bytes(b"x")
-            key, ref, log = tmp / "key", tmp / "ref.json", root / "alertes.jsonl"
+            key, ref, log = tmp / "key", tmp / "ref.json", tmp / "alertes.jsonl"
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 main(["init", str(root), "-o", str(ref), "-k", str(key), "-x", "*.log"])
@@ -119,8 +120,39 @@ class WatchCliTest(unittest.TestCase):
             self.assertIn("exclusions : *.log", text)
             self.assertIn("~ modifié", text)
             self.assertNotIn("debug.log", text.split("Surveillance")[1])
-            # le journal, rangé dans le dossier surveillé, n'est pas lui-même signalé
             self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 1)
+            # Un journal dans le dossier surveillé est refusé : on pourrait y effacer des alertes
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = main(["watch", "-b", str(ref), "-k", str(key), "--count", "1",
+                             "--log", str(root / "alertes.jsonl")])
+            self.assertEqual(code, 2)
+
+    def test_log_refuses_a_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "victime"
+            target.write_text("intact", encoding="utf-8")
+            try:
+                os.symlink(target, Path(tmp) / "alertes.jsonl")
+            except (OSError, NotImplementedError):
+                self.skipTest("création de liens symboliques non autorisée")
+            if not hasattr(os, "O_NOFOLLOW"):
+                self.skipTest("O_NOFOLLOW absent")
+            with self.assertRaises(OSError):
+                append_log(Path(tmp) / "alertes.jsonl", [Alert("t", "added", "x")])
+            self.assertEqual(target.read_text(encoding="utf-8"), "intact")
+
+    def test_tool_file_turned_into_a_link_hides_nothing(self):
+        # La référence (fichier de l'outil, ignorée) remplacée par un lien vers un vrai fichier du
+        # dossier : c'est le lien qui est ignoré, pas sa cible.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.php").write_bytes(b"x")
+            try:
+                os.symlink(root / "index.php", root / "ref.json")
+            except (OSError, NotImplementedError):
+                self.skipTest("création de liens symboliques non autorisée")
+            result = bl.scan(root, skip={root / "ref.json"})
+            self.assertIn("index.php", result.files)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ Un fichier revenu à son état de référence donne une alerte « rétabli ».
 from __future__ import annotations
 
 import json
+import os
+import stat
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -77,6 +79,13 @@ def append_log(path: str | Path, alerts: list[Alert]) -> None:
     """Journal au format JSON Lines : une alerte par ligne, facile à relire ou à envoyer à un SIEM."""
     if not alerts:
         return
-    with open(path, "a", encoding="utf-8") as f:
+    # O_NOFOLLOW : si le journal a été remplacé par un lien, on refuse d'écrire au bout du lien
+    flags = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_BINARY", 0))
+    fd = os.open(path, flags, 0o600)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f"le journal n'est pas un fichier ordinaire : {path}")
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
         for alert in alerts:
             f.write(json.dumps(asdict(alert), ensure_ascii=False) + "\n")

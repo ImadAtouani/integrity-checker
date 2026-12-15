@@ -99,7 +99,7 @@ Aucun écart avec la référence pour l'instant.
 - Une vérification complète toutes les `-i` secondes (60 par défaut, 1 au minimum).
 - **Une alerte par changement nouveau**, pas une à chaque tour. Un changement qui évolue (fichier modifié une deuxième fois, même à taille égale) en redonne une ; un fichier remis dans son état d'origine donne une alerte « rétabli ».
 - La référence est chargée et sa signature vérifiée **une seule fois** au démarrage : la retoucher pendant la surveillance est sans effet.
-- `--log` ajoute chaque alerte au format **JSON Lines** (une alerte JSON par ligne, avec l'heure), facile à relire ou à envoyer à un SIEM. Le journal est exclu de la surveillance, même s'il est rangé dans le dossier.
+- `--log` ajoute chaque alerte au format **JSON Lines** (une alerte JSON par ligne, avec l'heure), facile à relire ou à envoyer à un SIEM. Le journal doit être rangé **hors du dossier surveillé** : dedans, il faudrait l'exclure, et on pourrait y effacer des alertes sans être vu. Il est ouvert sans suivre les liens symboliques (`O_NOFOLLOW`) : un journal remplacé par un lien ne fait pas écrire ailleurs.
 - `--count N` s'arrête après N vérifications (pour un script ou une tâche planifiée). Le code de sortie est 1 s'il reste des écarts à la fin.
 
 ### Référence signée (HMAC)
@@ -114,6 +114,8 @@ Erreur : signature invalide : la référence a été modifiée après sa créati
 - La signature porte sur le JSON sous une forme canonique (clés triées, sans espaces) : changer la mise en page du fichier ne l'invalide pas, changer une seule empreinte si.
 - Une référence refaite par un attaquant avec sa propre clé est refusée (« référence signée avec une autre clé ») : la référence contient un identifiant public de la clé, qui ne la révèle pas.
 - La comparaison des signatures se fait en temps constant (`hmac.compare_digest`).
+- **Une référence ne vaut que pour son dossier.** Une référence valide d'un autre dossier est refusée : sinon, on pourrait vérifier un dossier compromis avec la référence d'un dossier sain. Pour comparer volontairement une copie ou une sauvegarde à l'original, il faut le demander avec `--other-folder`.
+- **Pas de retour en arrière.** Une ancienne référence reste correctement signée. Sans protection, on pourrait la remettre en place pour faire accepter un ancien état, par exemple un fichier vulnérable supprimé depuis. `init` note donc la date de la dernière référence de chaque dossier dans `~/.integrity/key.history.json`, à côté de la clé, et une référence plus ancienne est refusée. Un historique abîmé bloque la vérification au lieu de tout accepter.
 - **La clé doit rester hors de portée de l'attaquant** : hors du dossier surveillé (un avertissement s'affiche sinon), idéalement lisible par l'administrateur seul, ou même sur une autre machine (`-k` pour choisir le fichier). Un attaquant qui lit la clé peut signer une fausse référence : c'est la limite de toute signature symétrique.
 
 ## Comment ça marche
