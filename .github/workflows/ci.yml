@@ -36,5 +36,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e .
       - run: python -m unittest discover -s tests -v
-      - name: Référence du code source
-        run: python -m integrity init integrity -o ref.json
+      - name: Référence signée du code source, puis vérification
+        run: |
+          python -m integrity init integrity -o ref.json -k ci.key
+          python -m integrity check -b ref.json -k ci.key

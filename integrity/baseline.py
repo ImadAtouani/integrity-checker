@@ -20,9 +20,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
+from .signing import SignatureError, sign, verify
 
 FORMAT = "integrity-baseline"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2  # 2 : référence signée par HMAC
 ALGORITHM = "sha256"
 CHUNK_SIZE = 1024 * 1024  # lecture par blocs : un fichier de plusieurs Go ne remplit pas la mémoire
 # Linux, macOS : O_NOFOLLOW refuse d'ouvrir un lien glissé à la place du fichier pendant le parcours,
@@ -205,10 +206,11 @@ def scan(root: str | Path, skip: set[Path] | None = None,
     return baseline
 
 
-def save(baseline: Baseline, path: str | Path) -> None:
-    """Écriture atomique : en cas de coupure, l'ancienne référence reste intacte."""
+def save(baseline: Baseline, path: str | Path, key: bytes) -> None:
+    """Signe la référence avec `key`, puis l'écrit de façon atomique :
+    en cas de coupure, l'ancienne référence reste intacte."""
     path = Path(path)
-    text = json.dumps(baseline.to_dict(), indent=2, ensure_ascii=False) + "\n"
+    text = json.dumps(sign(baseline.to_dict(), key), indent=2, ensure_ascii=False) + "\n"
     fd, tmp = tempfile.mkstemp(prefix=".integrity-", suffix=".tmp", dir=path.parent or ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -219,11 +221,20 @@ def save(baseline: Baseline, path: str | Path) -> None:
         raise
 
 
-def load(path: str | Path) -> Baseline:
+def load(path: str | Path, key: bytes) -> Baseline:
+    """Lit la référence et vérifie sa signature avant de lui faire confiance."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise BaselineError(f"référence introuvable : {path}") from None
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise BaselineError(f"référence illisible : {exc}") from exc
+    if not isinstance(data, dict) or data.get("format") != FORMAT:
+        raise BaselineError("ce fichier n'est pas une référence créée par integrity")
+    if data.get("version") == 1:
+        raise BaselineError("référence non signée (format 1) : recréez-la avec integrity init")
+    try:
+        verify(data, key)
+    except SignatureError as exc:
+        raise BaselineError(str(exc)) from exc
     return Baseline.from_dict(data)

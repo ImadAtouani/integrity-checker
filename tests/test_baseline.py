@@ -12,6 +12,9 @@ from unittest import mock
 
 from integrity import baseline as bl
 from integrity.__main__ import main
+from integrity.signing import load_key
+
+KEY = bytes(range(32))  # clé de test, jamais celle du dossier personnel
 
 
 def make_tree(root: Path) -> None:
@@ -156,8 +159,8 @@ class SaveLoadTest(TreeTestCase):
     def test_roundtrip(self):
         original = bl.scan(self.root)
         path = self.root.parent / "ref.json"
-        bl.save(original, path)
-        loaded = bl.load(path)
+        bl.save(original, path, KEY)
+        loaded = bl.load(path, KEY)
         self.assertEqual(loaded.files, original.files)
         self.assertEqual(loaded.root, original.root)
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -171,22 +174,23 @@ class SaveLoadTest(TreeTestCase):
                         '"root": "/", "created_at": "x", "files": {"a": {"kind": "dossier"}}}'):
             path.write_text(content, encoding="utf-8")
             with self.assertRaises(bl.BaselineError, msg=content):
-                bl.load(path)
+                bl.load(path, KEY)
 
     def test_missing_baseline(self):
         with self.assertRaises(bl.BaselineError):
-            bl.load(self.root / "absente.json")
+            bl.load(self.root / "absente.json", KEY)
 
     def test_no_temporary_file_left(self):
-        bl.save(bl.scan(self.root), self.root.parent / "ref.json")
+        bl.save(bl.scan(self.root), self.root.parent / "ref.json", KEY)
         self.assertEqual([p.name for p in self.root.parent.iterdir() if p.name.startswith(".integrity-")], [])
 
 
 class CliTest(TreeTestCase):
     def run_cli(self, *args):
+        self.key = self.root.parent / "cle"
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = main(list(args))
+            code = main([*args, "-k", str(self.key)])
         return code, out.getvalue(), err.getvalue()
 
     def test_init_inside_the_folder(self):
@@ -194,7 +198,7 @@ class CliTest(TreeTestCase):
         code, out, _ = self.run_cli("init", str(self.root), "-o", str(output))
         self.assertEqual(code, 0)
         self.assertIn("3 fichier(s)", out)
-        self.assertNotIn("baseline.json", bl.load(output).files)
+        self.assertNotIn("baseline.json", bl.load(output, load_key(self.key)).files)
 
     def test_init_missing_folder(self):
         code, _, err = self.run_cli("init", str(self.root / "absent"), "-o", str(self.root / "b.json"))

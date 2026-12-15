@@ -138,7 +138,7 @@ class CheckCommandTest(unittest.TestCase):
     def run_cli(self, *args):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = main(list(args))
+            code = main([*args, "-k", str(self.ref.parent / "cle")])  # jamais la clé du dossier personnel
         return code, out.getvalue()
 
     def test_exit_codes(self):

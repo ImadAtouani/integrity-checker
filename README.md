@@ -21,7 +21,8 @@ Ou sans installation : `python -m integrity ...`
 ## Utilisation
 
 ```bash
-# 1. Empreinte de référence, quand le dossier est sain
+# 1. Empreinte de référence signée, quand le dossier est sain
+#    (au premier lancement, crée la clé secrète ~/.integrity/key)
 integrity init /var/www/site -o baseline.json
 
 # 2. Plus tard : qu'est-ce qui a changé ?
@@ -32,7 +33,7 @@ Exemple après quelques changements (configuration SSH modifiée, fichier ajout�
 
 ```
 Dossier    : /var/www/site
-Référence  : baseline.json (créée le 2026-12-14T12:20:55+00:00)
+Référence  : baseline.json (créée le 2026-12-14T12:20:55+00:00, signature valide)
 4 fichier(s) vérifié(s) en 0.00 s
 
 ~ modifié               sshd_config  (19 → 20 octets)
@@ -64,6 +65,20 @@ Pour chaque fichier, la référence (JSON) contient :
 | `mode` | permissions en octal, par exemple `644` (sous Windows : `666`, ou `444` en lecture seule) |
 | `kind` | `file`, ou `symlink` pour un lien symbolique (avec sa cible dans `target`) |
 
+### Référence signée (HMAC)
+
+Sans protection, quelqu'un qui modifie des fichiers peut aussi recalculer la référence : la vérification ne verrait plus rien. La référence est donc **signée avec HMAC-SHA256** et une clé secrète de 256 bits, créée au premier `init` dans `~/.integrity/key` (droits `600` sous Linux et macOS). `check` vérifie la signature avant de faire confiance à la référence :
+
+```
+$ integrity check -b baseline.json
+Erreur : signature invalide : la référence a été modifiée après sa création
+```
+
+- La signature porte sur le JSON sous une forme canonique (clés triées, sans espaces) : changer la mise en page du fichier ne l'invalide pas, changer une seule empreinte si.
+- Une référence refaite par un attaquant avec sa propre clé est refusée (« référence signée avec une autre clé ») : la référence contient un identifiant public de la clé, qui ne la révèle pas.
+- La comparaison des signatures se fait en temps constant (`hmac.compare_digest`).
+- **La clé doit rester hors de portée de l'attaquant** : hors du dossier surveillé (un avertissement s'affiche sinon), idéalement lisible par l'administrateur seul, ou même sur une autre machine (`-k` pour choisir le fichier). Un attaquant qui lit la clé peut signer une fausse référence : c'est la limite de toute signature symétrique.
+
 ## Comment ça marche
 
 - **SHA-256, lu par blocs d'1 Mo** : un fichier de plusieurs Go ne remplit pas la mémoire. Changer un seul octet change toute l'empreinte, et fabriquer un autre contenu avec la même empreinte est hors de portée.
@@ -86,7 +101,7 @@ python -m unittest discover -s tests -v
 
 - [x] Empreinte de référence d'un dossier (SHA-256, taille, date, permissions)
 - [x] Comparaison : fichiers ajoutés, modifiés, supprimés, permissions changées
-- [ ] Référence signée (HMAC) : une référence falsifiée est détectée
+- [x] Référence signée (HMAC) : une référence falsifiée est détectée
 - [ ] Surveillance continue avec alertes et exclusions
 - [ ] Application Windows
 - [ ] Version 1.0.0 avec un `.exe` Windows
