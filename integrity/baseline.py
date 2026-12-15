@@ -9,6 +9,7 @@ périphériques) sont ignorés : lire un tube nommé bloquerait le programme.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -58,6 +59,7 @@ class Baseline:
     created_at: str
     files: dict[str, FileEntry] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)  # fichiers illisibles : chemin -> raison
+    exclude: list[str] = field(default_factory=list)  # motifs exclus, signés avec la référence
 
     @property
     def total_size(self) -> int:
@@ -73,6 +75,7 @@ class Baseline:
             "created_at": self.created_at,
             "files": {path: _entry_dict(entry) for path, entry in sorted(self.files.items())},
             "errors": dict(sorted(self.errors.items())),
+            "exclude": list(self.exclude),
         }
 
     @classmethod
@@ -89,8 +92,11 @@ class Baseline:
                     raise ValueError(path)
                 files[path] = entry
             errors = {str(k): str(v) for k, v in data.get("errors", {}).items()}
+            exclude = data.get("exclude", [])
+            if not isinstance(exclude, list) or not all(isinstance(p, str) for p in exclude):
+                raise ValueError("exclude")
             return cls(root=str(data["root"]), created_at=str(data["created_at"]), files=files,
-                       errors=errors)
+                       errors=errors, exclude=exclude)
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise BaselineError(f"référence incohérente ({exc})") from exc
 
@@ -132,15 +138,38 @@ def _is_link(entry: os.DirEntry) -> bool:
         entry.is_dir(follow_symlinks=False)
 
 
+def is_excluded(path: str, patterns: list[str] | tuple[str, ...]) -> bool:
+    """Motifs à la manière de .gitignore, sensibles à la casse sur tous les systèmes :
+
+    - sans « / » (`*.log`, `cache`) : comparé à chaque élément du chemin, donc à n'importe quel niveau ;
+    - avec un « / » au début ou au milieu (`/config.php`, `var/cache/*`) : comparé au chemin complet
+      depuis la racine du dossier surveillé.
+    Un dossier exclu l'est avec tout son contenu. Un « / » final (`cache/`) est accepté et ignoré.
+    """
+    for pattern in patterns:
+        pattern = pattern.strip()
+        anchored = pattern.startswith("/") or "/" in pattern.strip("/")
+        pattern = pattern.strip("/")
+        if not pattern:
+            continue
+        if anchored:
+            if fnmatch.fnmatchcase(path, pattern):
+                return True
+        elif any(fnmatch.fnmatchcase(part, pattern) for part in path.split("/")):
+            return True
+    return False
+
+
 def _mode(info: os.stat_result) -> str:
     return format(stat.S_IMODE(info.st_mode), "o")
 
 
 def scan(root: str | Path, skip: set[Path] | None = None,
-         on_file: Callable[[str], None] | None = None) -> Baseline:
+         on_file: Callable[[str], None] | None = None, exclude: list[str] | tuple[str, ...] = ()) -> Baseline:
     """Parcourt `root` et calcule l'empreinte de chaque fichier.
 
     `skip` : chemins absolus à ignorer (le fichier de référence lui-même, s'il est rangé dans le dossier).
+    `exclude` : motifs exclus (voir is_excluded) ; les dossiers exclus ne sont même pas parcourus.
     `on_file(chemin)` est appelé après chaque fichier (affichage de la progression).
     """
     root = Path(root)
@@ -148,7 +177,8 @@ def scan(root: str | Path, skip: set[Path] | None = None,
         raise NotADirectoryError(f"dossier introuvable : {root}")
     root = root.resolve()
     skip = {p.resolve() for p in skip or ()}
-    baseline = Baseline(root=str(root), created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    baseline = Baseline(root=str(root), created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        exclude=list(exclude))
 
     visited: set[tuple[int, int]] = set()  # dossiers déjà parcourus : jamais de boucle
 
@@ -165,6 +195,8 @@ def scan(root: str | Path, skip: set[Path] | None = None,
             return
         for entry in entries:
             rel = prefix + entry.name
+            if is_excluded(rel, exclude):
+                continue
             path = directory / entry.name
             name = entry.name if dir_fd is not None else path  # nom relatif au descripteur, ou chemin
             try:

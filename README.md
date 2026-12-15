@@ -65,6 +65,43 @@ Pour chaque fichier, la référence (JSON) contient :
 | `mode` | permissions en octal, par exemple `644` (sous Windows : `666`, ou `444` en lecture seule) |
 | `kind` | `file`, ou `symlink` pour un lien symbolique (avec sa cible dans `target`) |
 
+### Exclusions
+
+Certains fichiers changent tout le temps (journaux, cache) et noieraient les vraies alertes. On les exclut à la création de la référence :
+
+```bash
+integrity init /var/www/site -o baseline.json -x "*.log" -x cache -x /tmp/*
+```
+
+| Motif | Exclut |
+|---|---|
+| `*.log` | tout fichier ou dossier dont le nom correspond, à n'importe quel niveau |
+| `cache` ou `cache/` | tout dossier `cache`, avec son contenu (il n'est même pas parcouru) |
+| `/config.php` | seulement `config.php` à la racine du dossier surveillé |
+| `var/tmp/*` | les chemins complets qui correspondent, depuis la racine |
+
+Les motifs sont **enregistrés dans la référence, donc signés** : `check` et `watch` réutilisent exactement les mêmes. Un attaquant ne peut pas ajouter une exclusion pour cacher un fichier, car cela invaliderait la signature. Les motifs sont sensibles à la casse sur tous les systèmes.
+
+### Surveillance continue
+
+```bash
+integrity watch -b baseline.json -i 30 --log alertes.jsonl
+```
+
+```
+Surveillance de /var/www/site toutes les 30 s (Ctrl+C pour arrêter)
+Aucun écart avec la référence pour l'instant.
+[14:02:31] + ajouté                upload/porte.php  (31 octets)
+[14:05:01] ~ modifié               index.php  (412 → 530 octets)
+[14:06:31] = rétabli               index.php  (de nouveau conforme (était : modifié))
+```
+
+- Une vérification complète toutes les `-i` secondes (60 par défaut, 1 au minimum).
+- **Une alerte par changement nouveau**, pas une à chaque tour. Un changement qui évolue (fichier modifié une deuxième fois, même à taille égale) en redonne une ; un fichier remis dans son état d'origine donne une alerte « rétabli ».
+- La référence est chargée et sa signature vérifiée **une seule fois** au démarrage : la retoucher pendant la surveillance est sans effet.
+- `--log` ajoute chaque alerte au format **JSON Lines** (une alerte JSON par ligne, avec l'heure), facile à relire ou à envoyer à un SIEM. Le journal est exclu de la surveillance, même s'il est rangé dans le dossier.
+- `--count N` s'arrête après N vérifications (pour un script ou une tâche planifiée). Le code de sortie est 1 s'il reste des écarts à la fin.
+
 ### Référence signée (HMAC)
 
 Sans protection, quelqu'un qui modifie des fichiers peut aussi recalculer la référence : la vérification ne verrait plus rien. La référence est donc **signée avec HMAC-SHA256** et une clé secrète de 256 bits, créée au premier `init` dans `~/.integrity/key` (droits `600` sous Linux et macOS). `check` vérifie la signature avant de faire confiance à la référence :
@@ -102,7 +139,7 @@ python -m unittest discover -s tests -v
 - [x] Empreinte de référence d'un dossier (SHA-256, taille, date, permissions)
 - [x] Comparaison : fichiers ajoutés, modifiés, supprimés, permissions changées
 - [x] Référence signée (HMAC) : une référence falsifiée est détectée
-- [ ] Surveillance continue avec alertes et exclusions
+- [x] Surveillance continue avec alertes et exclusions
 - [ ] Application Windows
 - [ ] Version 1.0.0 avec un `.exe` Windows
 
