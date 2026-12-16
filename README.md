@@ -8,7 +8,28 @@ Vérificateur d'intégrité de fichiers, dans l'esprit de **Tripwire**, écrit e
 
 L'idée : on calcule une **empreinte de référence** d'un dossier quand on sait qu'il est sain (un site web, une configuration, des binaires). Plus tard, on recalcule tout et on compare : le moindre fichier ajouté, modifié ou supprimé se voit, même si sa taille et sa date n'ont pas bougé.
 
-## Installation
+![Fenêtre d'Integrity Checker : quatre changements détectés dans un site web (fichier modifié, ajouté, déplacé, permissions changées)](docs/app.png)
+
+## Télécharger l'application (Windows)
+
+Téléchargez **IntegrityChecker.exe** depuis la [dernière version](https://github.com/ImadAtouani/integrity-checker/releases/latest), puis lancez-le : rien à installer, pas besoin de Python.
+
+L'exécutable n'est pas signé : Windows SmartScreen peut afficher « Windows a protégé votre ordinateur ». Cliquez sur **Informations complémentaires**, puis **Exécuter quand même**. Il est construit par la CI de ce dépôt ; son empreinte SHA-256 est publiée avec chaque version :
+
+```powershell
+Get-FileHash IntegrityChecker.exe
+```
+
+Dans la fenêtre :
+
+1. **Choisir...** le dossier à protéger (un site web, une configuration, des programmes) et, si besoin, des exclusions (`*.log, cache`).
+2. **Créer la référence** quand vous savez que le dossier est sain. Elle est signée et rangée dans `~/.integrity/references`, hors du dossier surveillé. La remplacer plus tard demande une confirmation.
+3. **Vérifier** : la liste des changements s'affiche, ou « Aucun changement ». Une référence retouchée, ancienne ou d'un autre dossier est refusée, en rouge.
+4. **Surveiller** : une vérification toutes les 10 s à 5 min, les alertes s'ajoutent en haut du tableau. Si la fenêtre est en arrière-plan, son titre affiche le nombre d'alertes.
+
+Depuis les sources : `python -m integrity.app` (Tkinter est fourni avec Python sous Windows et macOS ; sous Debian ou Ubuntu : `sudo apt install python3-tk`).
+
+## Installation (ligne de commande)
 
 ```bash
 git clone https://github.com/ImadAtouani/integrity-checker.git
@@ -136,14 +157,23 @@ Erreur : signature invalide : la référence a été modifiée après sa créati
 python -m unittest discover -s tests -v
 ```
 
+Les tests de la fenêtre pilotent la vraie application (création, vérification, référence retouchée, surveillance) ; ils sont ignorés sans écran, donc sous Linux dans la CI. Aucun test n'utilise la clé de votre dossier personnel.
+
+## Construire l'exécutable
+
+```bash
+pip install . pyinstaller
+pyinstaller --onefile --windowed --name IntegrityChecker --icon integrity/assets/icon.ico --add-data "integrity/assets;integrity/assets" packaging/integrity_app.py
+```
+
 ## Feuille de route
 
 - [x] Empreinte de référence d'un dossier (SHA-256, taille, date, permissions)
 - [x] Comparaison : fichiers ajoutés, modifiés, supprimés, permissions changées
 - [x] Référence signée (HMAC) : une référence falsifiée est détectée
 - [x] Surveillance continue avec alertes et exclusions
-- [ ] Application Windows
-- [ ] Version 1.0.0 avec un `.exe` Windows
+- [x] Application Windows
+- [x] Version 1.0.0 avec un `.exe` Windows
 
 ## Licence
 

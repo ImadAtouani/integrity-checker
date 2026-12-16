@@ -236,7 +236,7 @@ class App:
     def set_folder(self, folder: str | Path) -> None:
         self.job_id += 1
         self.folder.set(str(Path(folder).resolve()))
-        self.folder_entry.xview_moveto(1)  # chemin long : on montre sa fin, le nom du dossier
+        self.root.after_idle(self.folder_entry.xview_moveto, 1)  # chemin long : on montre sa fin
         self.clear_results()
         self.show_reference_info()
         self.show_verdict("", "")
