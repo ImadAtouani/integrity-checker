@@ -1,3 +1,4 @@
+import gc
 import json
 import os
 import tempfile
@@ -28,6 +29,10 @@ class AppTest(unittest.TestCase):
         self.site.mkdir()
         (self.site / "index.php").write_bytes(b"<?php echo 'Accueil'; ?>")
         (self.site / "debug.log").write_bytes(b"x")
+        # Exécuté en dernier : les objets Tk de ce test sont libérés ici, dans le thread principal.
+        # Sinon le ramasse-miettes pourrait les libérer plus tard depuis le thread de surveillance
+        # d'un autre test, ce que Tcl refuse (« async handler deleted by the wrong thread », macOS).
+        self.addCleanup(gc.collect)
         self.root = tk.Tk()
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
