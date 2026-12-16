@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import threading
 import time
 from pathlib import Path
 
 from . import __version__, history
-from .baseline import Baseline, BaselineError, load, save, scan
+from .baseline import BaselineError, scan
 from .compare import LABELS, compare, summary
 from .display import safe
-from .signing import SignatureError, create_key, default_key_path, load_key
+from .signing import SignatureError, default_key_path
 from .watch import ALERT_LABELS, Alert, Watcher, append_log, watch
+from .workflow import create_reference, is_inside, open_reference, own_files
 
 SYMBOLS = {"modified": "~", "deleted": "-", "added": "+", "moved": ">", "permissions": "*",
            "unreadable": "!", "restored": "="}
@@ -28,31 +28,16 @@ def human_size(size: float) -> str:
     return f"{size:.1f} Go"
 
 
-def own_files(key_path: Path, *others: Path) -> set[Path]:
-    """Fichiers de l'outil (clé, historique, référence, journal) : jamais comptés comme changements,
-    même s'ils sont rangés dans le dossier surveillé."""
-    return {key_path, history.history_path(key_path), *others}
-
-
-def is_inside(path: Path, folder: str | Path) -> bool:
-    return Path(folder).resolve() in path.resolve().parents
-
-
 def cmd_init(args: argparse.Namespace) -> int:
     output, key_path = Path(args.output), Path(args.key)
-    if key_path.exists():
-        key = load_key(key_path)
-    else:
-        key = create_key(key_path)
+    start = time.perf_counter()
+    baseline, key_created = create_reference(args.folder, output, key_path, exclude=args.exclude)
+    if key_created:
         print(f"Clé secrète créée : {safe(str(key_path))}")
         print("  Gardez-la hors du dossier surveillé, et si possible hors de la machine.")
     if is_inside(key_path, args.folder):
         print("Attention : la clé est dans le dossier surveillé. Quelqu'un qui peut modifier ce dossier "
               "pourrait la lire et signer une fausse référence.", file=sys.stderr)
-    start = time.perf_counter()
-    baseline = scan(args.folder, skip=own_files(key_path, output), exclude=args.exclude)
-    save(baseline, output, key)
-    history.record(key_path, key, baseline.root, baseline.signature)
     print(f"Référence signée créée : {safe(str(output))}")
     print(f"  {len(baseline.files)} fichier(s), {human_size(baseline.total_size)}, "
           f"en {time.perf_counter() - start:.2f} s")
@@ -63,28 +48,13 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
-def open_reference(args: argparse.Namespace) -> tuple[Baseline, Path]:
-    """Charge la référence et vérifie qu'on peut lui faire confiance pour ce dossier.
-
-    1. signature HMAC valide (sinon : référence retouchée, ou signée avec une autre clé) ;
-    2. la dernière créée pour ce dossier, à la signature près (pas de retour en arrière) ;
-    3. créée pour ce dossier : une référence valide d'un autre dossier ne doit pas servir ici,
-       sauf demande explicite (--other-folder, pour vérifier une copie ou une sauvegarde).
-    """
-    key_path = Path(args.key)
-    key = load_key(key_path)
-    reference = load(args.baseline, key)
-    history.check(key_path, key, reference.root, reference.signature)
-    folder = Path(args.folder or reference.root).resolve()
-    if os.path.normcase(folder) != os.path.normcase(reference.root) and not args.other_folder:
-        raise BaselineError(f"cette référence a été créée pour {reference.root}, pas pour {folder} "
-                            "(--other-folder pour comparer quand même, par exemple une copie)")
-    return reference, folder
+def open_args(args: argparse.Namespace):
+    return open_reference(args.baseline, args.key, args.folder, args.other_folder)
 
 
 def cmd_check(args: argparse.Namespace) -> int:
     reference_path, key_path = Path(args.baseline), Path(args.key)
-    reference, folder = open_reference(args)
+    reference, folder = open_args(args)
     start = time.perf_counter()
     current = scan(folder, skip=own_files(key_path, reference_path), exclude=reference.exclude)
     changes = compare(reference, current)
@@ -115,7 +85,7 @@ def print_alert(alert: Alert) -> None:
 def cmd_watch(args: argparse.Namespace) -> int:
     reference_path, key_path = Path(args.baseline), Path(args.key)
     # Vérifiée une seule fois : retoucher le fichier de référence pendant la surveillance est sans effet
-    reference, folder = open_reference(args)
+    reference, folder = open_args(args)
     if args.log and is_inside(Path(args.log), folder):
         # Dans le dossier, le journal serait exclu de la surveillance : on pourrait y effacer des alertes
         raise BaselineError("le journal des alertes doit être rangé hors du dossier surveillé")

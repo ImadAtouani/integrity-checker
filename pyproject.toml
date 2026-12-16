@@ -14,8 +14,14 @@ dependencies = []
 [project.scripts]
 integrity = "integrity.__main__:main"
 
+[project.gui-scripts]
+integrity-app = "integrity.app:main"
+
 [tool.setuptools]
 packages = ["integrity"]
+
+[tool.setuptools.package-data]
+integrity = ["assets/*"]
 
 [tool.ruff]
 line-length = 110
