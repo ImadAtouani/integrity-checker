@@ -246,10 +246,16 @@ class App:
         return [p.strip() for p in self.exclude.get().split(",") if p.strip()]
 
     def start(self, target, *args) -> None:
+        """Lance `target(file, numéro, *args)` dans un thread.
+
+        Le thread ne reçoit que la file d'événements et des données simples, jamais la fenêtre :
+        si un thread gardait la dernière référence à des objets Tkinter, ceux-ci seraient détruits
+        hors du thread principal, ce que Tkinter ne supporte pas (plantage sous macOS).
+        """
         self.job_id += 1
         self.busy = True
         self.refresh()
-        threading.Thread(target=target, args=(self.job_id, *args), daemon=True).start()
+        threading.Thread(target=target, args=(self.events, self.job_id, *args), daemon=True).start()
         self.root.after(POLL_MS, self._poll, self.job_id)
 
     def create(self) -> None:
@@ -261,12 +267,12 @@ class App:
             return
         self.clear_results()
         self.show_verdict("Calcul des empreintes...", "", MUTED)
-        self.start(self._create, self.folder.get(), self.reference_path, self.exclusions())
+        self.start(run_create, self.folder.get(), self.reference_path, self.key_path, self.exclusions())
 
     def check(self) -> None:
         self.clear_results()
         self.show_verdict("Vérification...", "", MUTED)
-        self.start(self._check, self.folder.get(), self.reference_path)
+        self.start(run_check, self.folder.get(), self.reference_path, self.key_path)
 
     def toggle_watch(self) -> None:
         if self.watching:
@@ -278,72 +284,10 @@ class App:
         self.stop = threading.Event()
         self.watching = True
         self.show_verdict("Démarrage de la surveillance...", "", MUTED)
-        self.job_id += 1
+        self.start(run_watch, self.stop, self.folder.get(), self.reference_path, self.key_path,
+                   INTERVALS[self.interval.get()])
+        self.busy = False  # la surveillance n'occupe pas la fenêtre : seul « Arrêter » reste actif
         self.refresh()
-        threading.Thread(target=self._watch, args=(self.job_id, self.stop, self.folder.get(),
-                         self.reference_path, INTERVALS[self.interval.get()]), daemon=True).start()
-        self.root.after(POLL_MS, self._poll, self.job_id)
-
-    # --- Threads ----------------------------------------------------------------------
-    # Tkinter n'est pas prévu pour plusieurs threads : tout passe par la file self.events.
-
-    def _send(self, job_id: int, *event) -> None:
-        self.events.put((job_id, *event))
-
-    def _create(self, job_id: int, folder: str, reference_path: Path, exclude: list[str]) -> None:
-        count = 0
-
-        def on_file(_path: str) -> None:
-            nonlocal count
-            count += 1
-            if count % 200 == 0:
-                self._send(job_id, "progress", f"{count} fichiers lus...")
-
-        try:
-            start = time.perf_counter()
-            baseline, key_created = create_reference(folder, reference_path, self.key_path, exclude, on_file)
-            self._send(job_id, "created", baseline, key_created, time.perf_counter() - start)
-        except Exception as exc:  # toute erreur doit revenir à l'écran
-            self._send(job_id, "error", f"Création impossible : {exc}")
-
-    def _check(self, job_id: int, folder: str, reference_path: Path) -> None:
-        try:
-            reference, target = open_reference(reference_path, self.key_path, folder)
-        except TRUST_ERRORS as exc:
-            self._send(job_id, "refused", str(exc))
-            return
-        except Exception as exc:
-            self._send(job_id, "error", f"Vérification impossible : {exc}")
-            return
-        try:
-            start = time.perf_counter()
-            current = scan(target, skip=own_files(self.key_path, reference_path), exclude=reference.exclude)
-            self._send(job_id, "checked", reference, current, compare(reference, current),
-                       time.perf_counter() - start)
-        except Exception as exc:
-            self._send(job_id, "error", f"Vérification impossible : {exc}")
-
-    def _watch(self, job_id: int, stop: threading.Event, folder: str, reference_path: Path,
-               interval: float) -> None:
-        try:
-            # Vérifiée une seule fois : retoucher la référence pendant la surveillance est sans effet
-            reference, target = open_reference(reference_path, self.key_path, folder)
-        except TRUST_ERRORS as exc:
-            self._send(job_id, "refused", str(exc))
-            return
-        except Exception as exc:
-            self._send(job_id, "error", f"Surveillance impossible : {exc}")
-            return
-        watcher = Watcher(reference, target, skip=own_files(self.key_path, reference_path))
-        self._send(job_id, "watching", reference, interval)
-        try:
-            def on_alerts(alerts: list[Alert]) -> None:
-                self._send(job_id, "alerts", alerts, len(watcher.pending))
-
-            watch(watcher, interval, on_alerts, stop)
-            self._send(job_id, "stopped")
-        except Exception as exc:
-            self._send(job_id, "error", f"Surveillance arrêtée : {exc}")
 
     def _poll(self, job_id: int) -> None:
         if job_id != self.job_id:
@@ -442,6 +386,70 @@ class App:
     def finish(self) -> None:
         self.busy = False
         self.refresh()
+
+
+# --- Threads ------------------------------------------------------------------------------
+# Tkinter n'est pas prévu pour plusieurs threads : les résultats passent par la file `events`,
+# lue par la fenêtre dans le thread principal. Chaque événement porte le numéro de l'action.
+
+def run_create(events: queue.Queue, job_id: int, folder: str, reference_path: Path, key_path: Path,
+               exclude: list[str]) -> None:
+    count = 0
+
+    def on_file(_path: str) -> None:
+        nonlocal count
+        count += 1
+        if count % 200 == 0:
+            events.put((job_id, "progress", f"{count} fichiers lus..."))
+
+    try:
+        start = time.perf_counter()
+        baseline, key_created = create_reference(folder, reference_path, key_path, exclude, on_file)
+        events.put((job_id, "created", baseline, key_created, time.perf_counter() - start))
+    except Exception as exc:  # toute erreur doit revenir à l'écran
+        events.put((job_id, "error", f"Création impossible : {exc}"))
+
+
+def run_check(events: queue.Queue, job_id: int, folder: str, reference_path: Path, key_path: Path) -> None:
+    try:
+        reference, target = open_reference(reference_path, key_path, folder)
+    except TRUST_ERRORS as exc:
+        events.put((job_id, "refused", str(exc)))
+        return
+    except Exception as exc:
+        events.put((job_id, "error", f"Vérification impossible : {exc}"))
+        return
+    try:
+        start = time.perf_counter()
+        current = scan(target, skip=own_files(key_path, reference_path), exclude=reference.exclude)
+        events.put((job_id, "checked", reference, current, compare(reference, current),
+                    time.perf_counter() - start))
+    except Exception as exc:
+        events.put((job_id, "error", f"Vérification impossible : {exc}"))
+
+
+def run_watch(events: queue.Queue, job_id: int, stop: threading.Event, folder: str, reference_path: Path,
+              key_path: Path, interval: float) -> None:
+    try:
+        # Vérifiée une seule fois : retoucher la référence pendant la surveillance est sans effet
+        reference, target = open_reference(reference_path, key_path, folder)
+    except TRUST_ERRORS as exc:
+        events.put((job_id, "refused", str(exc)))
+        return
+    except Exception as exc:
+        events.put((job_id, "error", f"Surveillance impossible : {exc}"))
+        return
+    watcher = Watcher(reference, target, skip=own_files(key_path, reference_path))
+    events.put((job_id, "watching", reference, interval))
+
+    def on_alerts(alerts: list[Alert]) -> None:
+        events.put((job_id, "alerts", alerts, len(watcher.pending)))
+
+    try:
+        watch(watcher, interval, on_alerts, stop)
+        events.put((job_id, "stopped",))
+    except Exception as exc:
+        events.put((job_id, "error", f"Surveillance arrêtée : {exc}"))
 
 
 def main() -> None:
